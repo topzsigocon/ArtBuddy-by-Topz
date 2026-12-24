@@ -1,0 +1,37 @@
+name: Unpack and build
+on:
+  push: { branches: [main], paths: ["*.zip"] }
+  workflow_dispatch:
+permissions: { contents: write }
+jobs:
+  unpack:
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.commit.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Unpack safely
+        run: |
+          shopt -s nullglob
+          zips=(*.zip)
+          [ ${#zips[@]} -eq 1 ] || { echo "Keep exactly one zip in the repo root"; exit 1; }
+          if zipinfo -1 "${zips[0]}" | grep -Eq '^/|(^|/)\.\.(/|$)'; then echo "Unsafe path in zip"; exit 1; fi
+          unzip -q "${zips[0]}" -d "$RUNNER_TEMP/src"
+          root=$(dirname "$(find "$RUNNER_TEMP/src" -name settings.gradle.kts | head -n1)")
+          [ -f "$root/settings.gradle.kts" ] || { echo "No Gradle project in zip"; exit 1; }
+          rsync -a --no-links --exclude .git --exclude .github "$root/" ./
+          rm "${zips[0]}"
+      - name: Commit
+        id: commit
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Unpack source"
+          git push
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+  build:
+    needs: unpack
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.unpack.outputs.sha }}
