@@ -1,12 +1,10 @@
 package com.topz.artbuddy
 
 import android.content.Context
-import android.graphics.ImageDecoder
-import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -28,64 +26,41 @@ import java.io.File
 import kotlin.math.max
 import kotlin.math.min
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private enum class Lock(val label: String) { OFF("Unlocked"), ZOOM("Zoom locked"), FULL("Full lock") }
 
-private fun decode(file: File): ImageBitmap =
-    ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, info, _ ->
-        val longest = max(info.size.width, info.size.height)
-        if (longest > 4096) {
-            val s = 4096f / longest
-            decoder.setTargetSize((info.size.width * s).toInt(), (info.size.height * s).toInt())
-        }
-    }.asImageBitmap()
-
-/** Copies the picked photo into app storage; the old one survives if this fails. */
-private fun importPhoto(context: Context, uri: Uri, target: File): ImageBitmap {
-    val temp = File(context.cacheDir, "import.tmp")
-    context.contentResolver.openInputStream(uri)!!.use { input ->
-        temp.outputStream().use { input.copyTo(it) }
-    }
-    val bitmap = decode(temp)
-    temp.copyTo(target, overwrite = true)
-    temp.delete()
-    return bitmap
-}
-
 @Composable
-fun ViewerScreen() {
+fun ViewerScreen(photo: File, onBack: () -> Unit) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val prefs = remember { context.getSharedPreferences("view", Context.MODE_PRIVATE) }
-    val photo = remember { File(context.filesDir, "reference") }
+    val prefs = remember { context.getSharedPreferences(prefsName(photo), Context.MODE_PRIVATE) }
     var image by remember { mutableStateOf<ImageBitmap?>(null) }
     var zoom by remember { mutableFloatStateOf(prefs.getFloat("zoom", 1f)) }
     var x by remember { mutableFloatStateOf(prefs.getFloat("x", 0f)) }
     var y by remember { mutableFloatStateOf(prefs.getFloat("y", 0f)) }
     var lock by remember { mutableStateOf(Lock.entries[prefs.getInt("lock", 0)]) }
-    var columns by remember { mutableIntStateOf(prefs.getInt("columns", 0)) }
+    var paperW by remember { mutableFloatStateOf(prefs.getFloat("paperW", 0f)) }
+    var paperH by remember { mutableFloatStateOf(prefs.getFloat("paperH", 0f)) }
+    var cellCm by remember { mutableIntStateOf(prefs.getInt("cellCm", 3)) }
+    var cropPos by remember { mutableFloatStateOf(prefs.getFloat("cropPos", 0.5f)) }
+    var choosing by remember { mutableStateOf(false) }
     var gray by remember { mutableStateOf(false) }
     var mirror by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
     fun reset() { zoom = 1f; x = 0f; y = 0f }
 
+    BackHandler(onBack = onBack)
     LaunchedEffect(Unit) {
-        if (photo.exists()) image = withContext(Dispatchers.IO) { runCatching { decode(photo) }.getOrNull() }
+        image = withContext(Dispatchers.IO) { runCatching { decode(photo, 4096) }.getOrNull() }
+        if (image == null) error = "Couldn’t open this photo. Go back and add it again."
     }
-    LaunchedEffect(zoom, x, y, lock, columns) {
-        prefs.edit().putFloat("zoom", zoom).putFloat("x", x).putFloat("y", y)
-            .putInt("lock", lock.ordinal).putInt("columns", columns).apply()
+    LaunchedEffect(zoom, x, y, lock, paperW, paperH, cellCm, cropPos) {
+        prefs.edit().putFloat("zoom", zoom).putFloat("x", x).putFloat("y", y).putInt("lock", lock.ordinal)
+            .putFloat("paperW", paperW).putFloat("paperH", paperH).putInt("cellCm", cellCm)
+            .putFloat("cropPos", cropPos).apply()
     }
-    val picker = rememberLauncherForActivityResult(PickVisualMedia()) { uri ->
-        if (uri != null) scope.launch {
-            runCatching { withContext(Dispatchers.IO) { importPhoto(context, uri, photo) } }
-                .onSuccess { image = it; error = null; lock = Lock.OFF; reset() }
-                .onFailure { error = "Couldn’t open that photo. Try another one." }
-        }
-    }
+    if (choosing) PaperDialog({ choosing = false }) { w, h -> paperW = w; paperH = h; choosing = false }
 
     Scaffold { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
@@ -115,28 +90,57 @@ fun ViewerScreen() {
                             colorFilter = if (gray) ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) }) else null,
                         )
                     }
-                    if (columns > 0) {
-                        val cell = w / columns // square cells, anchored to the photo
-                        val color = Color(0xFFF2C14E)
-                        for (i in 0..columns) drawLine(color, Offset(left + i * cell, top), Offset(left + i * cell, top + h), 2f)
-                        var gy = 0f
-                        while (gy <= h) {
-                            drawLine(color, Offset(left, top + gy), Offset(left + w, top + gy), 2f)
-                            gy += cell
+                    if (paperW > 0f) {
+                        val wide = bitmap.width > bitmap.height
+                        val mmW = if (wide) max(paperW, paperH) else min(paperW, paperH)
+                        val mmH = if (wide) min(paperW, paperH) else max(paperW, paperH)
+                        val (cx, cy, cw, ch) = cropArea(w, h, mmW / mmH, cropPos)
+                        val l = left + if (mirror) w - cx - cw else cx
+                        val t = top + cy
+                        clipRect(l, t, l + cw, t + ch, ClipOp.Difference) {
+                            drawRect(Color(0xB0000000), Offset(left, top), Size(w, h))
                         }
+                        val cell = cellCm * 10f / mmW * cw
+                        val color = Color(0xFFF2C14E)
+                        val text = android.graphics.Paint().apply {
+                            this.color = android.graphics.Color.WHITE
+                            textSize = 12.dp.toPx()
+                            setShadowLayer(4f, 0f, 0f, android.graphics.Color.BLACK)
+                        }
+                        var i = 0
+                        while (i * cell < cw - 1f) {
+                            val gx = l + i * cell
+                            drawLine(color, Offset(gx, t), Offset(gx, t + ch), 2f)
+                            drawContext.canvas.nativeCanvas.drawText(columnName(i), gx + 6f, t - 8f, text)
+                            i++
+                        }
+                        var j = 0
+                        while (j * cell < ch - 1f) {
+                            val gy = t + j * cell
+                            drawLine(color, Offset(l, gy), Offset(l + cw, gy), 2f)
+                            drawContext.canvas.nativeCanvas.drawText("${j + 1}", l - text.textSize * 1.5f, gy + text.textSize, text)
+                            j++
+                        }
+                        drawLine(color, Offset(l + cw, t), Offset(l + cw, t + ch), 2f)
+                        drawLine(color, Offset(l, t + ch), Offset(l + cw, t + ch), 2f)
                     }
                 }
-                if (image == null) Text("Add a reference photo to start.")
+                if (image == null && error == null) CircularProgressIndicator()
             }
             error?.let { Text(it, Modifier.padding(horizontal = 16.dp), MaterialTheme.colorScheme.error) }
+            if (paperW > 0f) Column(Modifier.padding(horizontal = 16.dp)) {
+                Text("Slide to position the paper crop")
+                Slider(cropPos, { cropPos = it }, enabled = lock == Lock.OFF)
+            }
             Row(
                 Modifier.horizontalScroll(rememberScrollState()).padding(8.dp),
                 Arrangement.spacedBy(8.dp),
             ) {
-                Button({ picker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) }) { Text("Open photo") }
+                Button(onBack) { Text("Gallery") }
                 FilledTonalButton({ lock = Lock.entries[(lock.ordinal + 1) % 3] }) { Text(lock.label) }
-                FilledTonalButton({ columns = if (columns >= 12) 0 else columns + 2 }) {
-                    Text(if (columns == 0) "Grid off" else "Grid $columns")
+                FilledTonalButton({ choosing = true }, enabled = lock == Lock.OFF) { Text("Paper") }
+                if (paperW > 0f) FilledTonalButton({ cellCm = if (cellCm >= 5) 1 else cellCm + 1 }, enabled = lock == Lock.OFF) {
+                    Text("Cell $cellCm cm")
                 }
                 FilterChip(gray, { gray = !gray }, { Text("Grayscale") })
                 FilterChip(mirror, { mirror = !mirror }, { Text("Mirror") })
