@@ -26,6 +26,7 @@ import java.io.File
 import kotlin.math.max
 import kotlin.math.min
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 private enum class Lock(val label: String) { OFF("Unlocked"), ZOOM("Zoom locked"), FULL("Full lock") }
@@ -43,6 +44,15 @@ fun ViewerScreen(photo: File, onBack: () -> Unit) {
     var paperH by remember { mutableFloatStateOf(prefs.getFloat("paperH", 0f)) }
     var cellCm by remember { mutableIntStateOf(prefs.getInt("cellCm", 3)) }
     var cropPos by remember { mutableFloatStateOf(prefs.getFloat("cropPos", 0.5f)) }
+    var levels by remember { mutableIntStateOf(prefs.getInt("levels", 0)) }
+    var squint by remember { mutableFloatStateOf(prefs.getFloat("squint", 0f)) }
+    val shown by produceState<ImageBitmap?>(null, image, levels, squint) {
+        val source = image
+        value = if (source == null || (levels == 0 && squint == 0f)) source else {
+            delay(80)
+            withContext(Dispatchers.Default) { study(source, levels, squint) }
+        }
+    }
     var choosing by remember { mutableStateOf(false) }
     var gray by remember { mutableStateOf(false) }
     var mirror by remember { mutableStateOf(false) }
@@ -55,10 +65,10 @@ fun ViewerScreen(photo: File, onBack: () -> Unit) {
         image = withContext(Dispatchers.IO) { runCatching { decode(photo, 4096) }.getOrNull() }
         if (image == null) error = "Couldn’t open this photo. Go back and add it again."
     }
-    LaunchedEffect(zoom, x, y, lock, paperW, paperH, cellCm, cropPos) {
+    LaunchedEffect(zoom, x, y, lock, paperW, paperH, cellCm, cropPos, levels, squint) {
         prefs.edit().putFloat("zoom", zoom).putFloat("x", x).putFloat("y", y).putInt("lock", lock.ordinal)
             .putFloat("paperW", paperW).putFloat("paperH", paperH).putInt("cellCm", cellCm)
-            .putFloat("cropPos", cropPos).apply()
+            .putFloat("cropPos", cropPos).putInt("levels", levels).putFloat("squint", squint).apply()
     }
     if (choosing) PaperDialog({ choosing = false }) { w, h -> paperW = w; paperH = h; choosing = false }
 
@@ -84,7 +94,7 @@ fun ViewerScreen(photo: File, onBack: () -> Unit) {
                     val top = (size.height - h) / 2 + y
                     scale(if (mirror) -1f else 1f, 1f, Offset(left + w / 2, top + h / 2)) {
                         drawImage(
-                            bitmap,
+                            shown ?: bitmap,
                             dstOffset = IntOffset(left.toInt(), top.toInt()),
                             dstSize = IntSize(w.toInt(), h.toInt()),
                             colorFilter = if (gray) ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) }) else null,
@@ -132,6 +142,10 @@ fun ViewerScreen(photo: File, onBack: () -> Unit) {
                 Text("Slide to position the paper crop")
                 Slider(cropPos, { cropPos = it }, enabled = lock == Lock.OFF)
             }
+            Column(Modifier.padding(horizontal = 16.dp)) {
+                Text("Squint")
+                Slider(squint, { squint = it })
+            }
             Row(
                 Modifier.horizontalScroll(rememberScrollState()).padding(8.dp),
                 Arrangement.spacedBy(8.dp),
@@ -141,6 +155,9 @@ fun ViewerScreen(photo: File, onBack: () -> Unit) {
                 FilledTonalButton({ choosing = true }, enabled = lock == Lock.OFF) { Text("Paper") }
                 if (paperW > 0f) FilledTonalButton({ cellCm = if (cellCm >= 5) 1 else cellCm + 1 }, enabled = lock == Lock.OFF) {
                     Text("Cell $cellCm cm")
+                }
+                FilledTonalButton({ levels = when (levels) { 0 -> 2; 2 -> 3; 9 -> 0; else -> levels + 2 } }) {
+                    Text(if (levels == 0) "Values off" else "Values $levels")
                 }
                 FilterChip(gray, { gray = !gray }, { Text("Grayscale") })
                 FilterChip(mirror, { mirror = !mirror }, { Text("Mirror") })

@@ -2,6 +2,8 @@ package com.topz.artbuddy
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts.CreateDocument
+import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
 import androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -36,6 +38,19 @@ fun GalleryScreen(onOpen: (File) -> Unit) {
             if (failed > 0) message = "Couldn’t add $failed photo(s). Try different files."
         }
     }
+    var busy by remember { mutableStateOf(false) }
+    fun run(failure: String, work: () -> String) = scope.launch {
+        busy = true
+        message = withContext(Dispatchers.IO) { runCatching(work).getOrDefault(failure) }
+        photos = listPhotos(context)
+        busy = false
+    }
+    val saver = rememberLauncherForActivityResult(CreateDocument("application/zip")) { uri ->
+        if (uri != null) run("Backup failed. Try another location.") { backup(context, uri); "Backup saved." }
+    }
+    val loader = rememberLauncherForActivityResult(OpenDocument()) { uri ->
+        if (uri != null) run("Couldn’t restore. Choose an ArtBuddy backup file.") { "Restored ${restore(context, uri)} photo(s)." }
+    }
     doomed?.let { photo ->
         AlertDialog(
             onDismissRequest = { doomed = null },
@@ -50,7 +65,11 @@ fun GalleryScreen(onOpen: (File) -> Unit) {
     Scaffold { padding ->
         Column(Modifier.fillMaxSize().padding(padding).padding(8.dp)) {
             Text("ArtBuddy by Topz", style = MaterialTheme.typography.headlineSmall)
-            Text(if (photos.isEmpty()) "Add your first reference photo." else message)
+            Text(message)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton({ saver.launch("artbuddy-backup.zip") }, enabled = !busy && photos.isNotEmpty()) { Text("Back up") }
+                OutlinedButton({ loader.launch(arrayOf("application/zip")) }, enabled = !busy) { Text("Restore") }
+            }
             LazyVerticalGrid(
                 GridCells.Adaptive(110.dp),
                 Modifier.weight(1f).padding(vertical = 8.dp),
