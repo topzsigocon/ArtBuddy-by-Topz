@@ -46,9 +46,10 @@ fun ViewerScreen(photo: File, onBack: () -> Unit) {
     var cropPos by remember { mutableFloatStateOf(prefs.getFloat("cropPos", 0.5f)) }
     var levels by remember { mutableIntStateOf(prefs.getInt("levels", 0)) }
     var squint by remember { mutableFloatStateOf(prefs.getFloat("squint", 0f)) }
-    val shown by produceState<ImageBitmap?>(null, image, levels, squint) {
+    var shown by remember { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(image, levels, squint) {
         val source = image
-        value = if (source == null || (levels == 0 && squint == 0f)) source else {
+        shown = if (source == null || (levels == 0 && squint == 0f)) source else {
             delay(80)
             withContext(Dispatchers.Default) { study(source, levels, squint) }
         }

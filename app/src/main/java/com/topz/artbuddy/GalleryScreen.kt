@@ -77,8 +77,9 @@ fun GalleryScreen(onOpen: (File) -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 items(photos, key = { it.name }) { photo ->
-                    val thumb by produceState<ImageBitmap?>(null, photo) {
-                        value = withContext(Dispatchers.IO) { runCatching { decode(photo, 360) }.getOrNull() }
+                    var thumb by remember(photo) { mutableStateOf<ImageBitmap?>(null) }
+                    LaunchedEffect(photo) {
+                        thumb = withContext(Dispatchers.IO) { runCatching { decode(photo, 360) }.getOrNull() }
                     }
                     Box(Modifier.aspectRatio(1f).combinedClickable(onLongClick = { doomed = photo }) { onOpen(photo) }) {
                         thumb?.let { Image(it, "Reference photo", Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
